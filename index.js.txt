@@ -1,0 +1,201 @@
+const WebSocket = require("ws");
+const axios = require("axios");
+
+// 🔗 VARIÁVEIS DE AMBIENTE (Railway)
+const WS_URL = process.env.WS_URL;
+const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
+const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+const SITE_LINK = process.env.SITE_LINK;
+
+let ws;
+let lastResult = null;
+
+// 🎯 CONTROLE
+let gale = 0;
+let sinalAtual = null;
+let wins = 0;
+let losses = 0;
+
+// 🧠 SISTEMA
+let aguardandoEntrada = false;
+let direcaoEntrada = null;
+let ultimoSinalTempo = 0;
+
+// 🎨 EMOJI
+function emoji(res) {
+  if (res === "Banker") return "🏦";
+  if (res === "Player") return "👤";
+  return "⚖️";
+}
+
+// 📊 ASSERTIVIDADE
+function calcAssertividade() {
+  const total = wins + losses;
+  if (total === 0) return 0;
+  return ((wins / total) * 100).toFixed(1);
+}
+
+// 🔁 RESET
+function reset() {
+  gale = 0;
+  sinalAtual = null;
+}
+
+// 🧠 ANALISAR PADRÃO (melhorado)
+function analisarEntrada(results) {
+  const last3 = results.slice(-3);
+
+  if (last3.length < 3) return null;
+
+  // padrão simples melhorado
+  if (last3[0] === last3[1] && last3[1] !== last3[2]) {
+    return last3[2];
+  }
+
+  return null;
+}
+
+// 📲 TELEGRAM (com proteção)
+async function enviarTelegram(msg) {
+  try {
+    const url = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`;
+
+    await axios.post(url, {
+      chat_id: TELEGRAM_CHAT_ID,
+      text: msg,
+      parse_mode: "HTML"
+    });
+
+  } catch (err) {
+    console.log("❌ Erro Telegram:", err.message);
+  }
+}
+
+// 🔌 CONEXÃO
+function connect() {
+  ws = new WebSocket(WS_URL);
+
+  ws.on("open", () => {
+    console.log("✅ Conectado ao WebSocket");
+  });
+
+  ws.on("message", async (data) => {
+    try {
+      const msg = JSON.parse(data);
+
+      if (msg.type === "lobby.historyUpdated") {
+        const table = msg.args["PorBacBo00000001"];
+        if (!table || !table.results) return;
+
+        const results = table.results;
+        const current = results[results.length - 1];
+
+        if (current === lastResult) return;
+        lastResult = current;
+
+        console.log("📊 Histórico:", results.slice(-10).join(" | "));
+
+        const now = Date.now();
+
+        // ⛔ anti-spam melhorado
+        if (now - ultimoSinalTempo < 20000) return;
+
+        // 🧠 BUSCAR ENTRADA
+        if (sinalAtual === null && !aguardandoEntrada) {
+          const direcao = analisarEntrada(results);
+
+          if (direcao) {
+            aguardandoEntrada = true;
+            direcaoEntrada = direcao;
+
+            console.log("⏱️ Aguardando confirmação...");
+            return;
+          }
+        }
+
+        // 🚀 CONFIRMAR ENTRADA
+        if (aguardandoEntrada && sinalAtual === null) {
+          sinalAtual = direcaoEntrada;
+          aguardandoEntrada = false;
+          ultimoSinalTempo = now;
+
+          await enviarTelegram(`🔴 <b>SINAL CONFIRMADO</b>
+
+🎯 Entrada: ${emoji(sinalAtual)} ${sinalAtual}
+💰 Gestão: até 2 gales
+
+━━━━━━━━━━━━━━
+🔗 ${SITE_LINK}`);
+
+          return;
+        }
+
+        // 🎯 RESULTADO
+        if (sinalAtual !== null) {
+
+          // ✅ WIN
+          if (current === sinalAtual) {
+            wins++;
+
+            await enviarTelegram(`✅ <b>WIN ${gale > 0 ? `(G${gale})` : ""}</b>
+
+🎯 Resultado: ${emoji(current)} ${current}
+
+📊 ${wins}W | ${losses}L
+📈 Assertividade: ${calcAssertividade()}%
+
+━━━━━━━━━━━━━━
+🔗 ${SITE_LINK}`);
+
+            reset();
+            return;
+          }
+
+          // 🔁 GALE
+          if (gale < 2) {
+            gale++;
+
+            await enviarTelegram(`⚠️ <b>GALE ${gale}</b>
+
+🎯 Manter: ${emoji(sinalAtual)} ${sinalAtual}
+
+━━━━━━━━━━━━━━
+🔗 ${SITE_LINK}`);
+
+            return;
+          }
+
+          // ❌ LOSS
+          losses++;
+
+          await enviarTelegram(`❌ <b>LOSS</b>
+
+🎯 Resultado: ${emoji(current)} ${current}
+
+📊 ${wins}W | ${losses}L
+📈 Assertividade: ${calcAssertividade()}%
+
+━━━━━━━━━━━━━━
+🔗 ${SITE_LINK}`);
+
+          reset();
+        }
+      }
+
+    } catch (err) {
+      console.log("Erro geral:", err.message);
+    }
+  });
+
+  ws.on("close", () => {
+    console.log("🔴 Reconectando...");
+    setTimeout(connect, 3000);
+  });
+
+  ws.on("error", () => {
+    ws.close();
+  });
+}
+
+// 🚀 START
+connect();
